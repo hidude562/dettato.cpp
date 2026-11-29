@@ -135,4 +135,5 @@ that muscriptor.cpp uses, so NeuralNote can build both on one ggml.
 ## License
 
 Apache-2.0, the same as dettato's code and weights. It includes pocketfft (BSD-3-Clause) and fetches ggml (MIT) and Catch2
-(BSL-1.0) when it builds.
+(BSL-1.0) when it builds. A few parts copy code from NumPy, SciPy, x86-simd-sort, OpenBLAS, Cephes and SLEEF so the output is
+the same as the Python package. They are listed in NOTICE and their licenses are in `licenses/`.
