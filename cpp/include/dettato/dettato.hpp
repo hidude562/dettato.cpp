@@ -20,27 +20,18 @@
 #include <string>
 #include <vector>
 
+#include <ggml_static/device.hpp>
+#include <ggml_static/log.hpp>
+
 #include "dettato/error.hpp"
-#include "dettato/log.hpp"
 
 namespace dtt
 {
 
-/** A device the networks can run on. */
-struct Device {
-    std::string name; // e.g. "NVIDIA GeForce RTX 5060", "Apple M1 Pro", "CPU"
-    std::string backend; // "Metal", "Vulkan" or "CPU"
-    bool integrated = false;
-    size_t memory_total = 0; // bytes, 0 when unknown
-};
-
-/** GPUs in the backend's order, then the CPU (always last). Built once per process; the first call can be slow. */
-std::vector<Device> availableDevices();
-
 struct LoadOptions {
     /**
-     * Index into availableDevices(); empty = Auto: the first discrete GPU, else integrated, else the CPU, and the CPU
-     * when that GPU cannot run the networks or has no room for them (error_detail then says why).
+     * Index into ggs::availableDevices(); empty = Auto: the first discrete GPU, else integrated, else the CPU, and the
+     * CPU when that GPU cannot run the networks or has no room for them (error_detail then says why).
      */
     std::optional<size_t> device;
 
@@ -134,7 +125,7 @@ public:
         transcribe(std::span<const float> mono, double sample_rate, const TranscribeOptions& options = {});
 
     /** The device the networks run on. */
-    const Device& device() const;
+    const ggs::Device& device() const;
 
     /** Why the last call failed, for logs; empty after a success. */
     const std::string& lastErrorMessage() const;

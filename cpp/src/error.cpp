@@ -22,6 +22,8 @@ const char* describe(Error e)
             return "invalid argument";
         case Error::Internal:
             return "internal error";
+        case Error::UnsupportedCpu:
+            return "the CPU lacks an instruction set this build needs";
     }
 
     return "unknown error";

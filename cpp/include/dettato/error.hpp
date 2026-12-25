@@ -13,6 +13,7 @@ enum class Error {
     Cancelled, // should_cancel returned true
     InvalidArgument,
     Internal, // a bug in the library, not a problem with the input
+    UnsupportedCpu, // the CPU lacks the instruction set of every CPU variant of the build (ggs::cpuVariant)
 };
 
 /** @return A short description, for logs. */

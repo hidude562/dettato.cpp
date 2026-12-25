@@ -29,9 +29,9 @@ backend), and the `[model]` tests on Linux, macOS and the Windows Vulkan build. 
 so everywhere the GPU test skips and the networks run on the CPU: the macOS runners' GPU (Apple's paravirtual device)
 cannot run ggml-metal's matmuls, and there the Auto test checks the fall-back to the CPU; the Windows runners have no
 Vulkan device, and no Vulkan loader either once the SDK comes from the cache, which is the case the delay-loaded
-`vulkan-1.dll` and the loader check are for. Linux and macOS also build and test against the ggml muscriptor.cpp pins (the DamRsn/ggml v0.23 fork),
-and Linux builds the Vulkan backend on both ggml versions. The GPU test itself runs on the development machine (an RTX
-5060, on both ggml versions).
+`vulkan-1.dll` and the loader check are for. Linux also builds
+the Vulkan backend. The GPU test itself runs on the development machine (an RTX
+5060).
 
 ## Parity with the PyTorch package
 

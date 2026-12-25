@@ -40,7 +40,7 @@ dtt::Pipeline& cpuPipeline()
 {
     static dtt::Pipeline p = [] {
         dtt::LoadOptions o;
-        o.device = dtt::availableDevices().size() - 1; // the CPU
+        o.device = ggs::availableDevices().size() - 1; // the CPU
         o.n_threads = static_cast<int>(std::clamp(std::thread::hardware_concurrency(), 1u, 8u));
         auto r = dtt::Pipeline::load(testModel(), o);
         REQUIRE(r.has_value());
@@ -115,14 +115,15 @@ TEST_CASE("describe() names every error", "[pure][api]")
                E::OutOfMemory,
                E::Cancelled,
                E::InvalidArgument,
-               E::Internal}) {
+               E::Internal,
+               E::UnsupportedCpu}) {
         CHECK(std::string(dtt::describe(e)).size() > 3);
     }
 }
 
 TEST_CASE("the CPU is always the last device", "[pure][api]")
 {
-    const auto d = dtt::availableDevices();
+    const auto d = ggs::availableDevices();
     REQUIRE(!d.empty());
     CHECK(d.back().backend == "CPU");
 }
@@ -150,7 +151,7 @@ std::optional<dtt::Error>
     loadError(const std::filesystem::path& path, std::string& why, std::function<void(float)> on_progress = {})
 {
     dtt::LoadOptions o;
-    o.device = dtt::availableDevices().size() - 1;
+    o.device = ggs::availableDevices().size() - 1;
     o.error_detail = &why;
     o.on_progress = std::move(on_progress);
     const auto r = dtt::Pipeline::load(path, o);
@@ -169,7 +170,7 @@ TEST_CASE("load() reports a missing file, a missing device and a file that is no
     CHECK(loadError(file.path, why) == dtt::Error::InvalidCheckpoint);
 
     dtt::LoadOptions o;
-    o.device = dtt::availableDevices().size(); // one past the CPU
+    o.device = ggs::availableDevices().size(); // one past the CPU
     CHECK(dtt::Pipeline::load(file.path, o).error() == dtt::Error::DeviceUnavailable);
 }
 
@@ -223,22 +224,22 @@ TEST_CASE("load() returns what a callback throws as an error", "[pure][api]")
 
 TEST_CASE("the log callback says why a load failed, and max_level and an empty callback silence it", "[pure][api]")
 {
-    std::vector<std::pair<dtt::LogLevel, std::string>> lines;
-    const auto keep = [&](dtt::LogLevel level, std::string_view text) { lines.emplace_back(level, std::string(text)); };
+    std::vector<std::pair<ggs::LogLevel, std::string>> lines;
+    const auto keep = [&](ggs::LogLevel level, std::string_view text) { lines.emplace_back(level, std::string(text)); };
 
-    dtt::setLogCallback(keep);
+    ggs::setLogCallback(keep);
     CHECK(dtt::Pipeline::load("this file does not exist.gguf").error() == dtt::Error::FileNotFound);
     REQUIRE(lines.size() == 1);
-    CHECK(lines[0].first == dtt::LogLevel::Error);
+    CHECK(lines[0].first == ggs::LogLevel::Error);
     CHECK(lines[0].second.starts_with("dettato: load failed (model file not found)"));
     CHECK(lines[0].second.ends_with("\n"));
 
     lines.clear();
-    dtt::setLogCallback(keep, dtt::LogLevel::Off);
+    ggs::setLogCallback(keep, ggs::LogLevel::Off);
     CHECK(!dtt::Pipeline::load("this file does not exist.gguf").has_value());
     CHECK(lines.empty());
 
-    dtt::setLogCallback({});
+    ggs::setLogCallback({});
     CHECK(!dtt::Pipeline::load("this file does not exist.gguf").has_value());
     CHECK(lines.empty());
 }
@@ -255,7 +256,7 @@ TEST_CASE("the log callback gets the time of every stage at Debug, and none of t
     // the library's own lines; ggml's come through the same callback, from its threads too
     std::mutex mutex;
     std::vector<std::string> own;
-    const auto keep = [&](dtt::LogLevel, std::string_view text) {
+    const auto keep = [&](ggs::LogLevel, std::string_view text) {
         if (text.starts_with("dettato: ")) {
             const std::lock_guard<std::mutex> lock(mutex);
             own.emplace_back(text);
@@ -267,18 +268,18 @@ TEST_CASE("the log callback gets the time of every stage at Debug, and none of t
             own.begin(), own.end(), [&](const std::string& line) { return line.find(what) != std::string::npos; });
     };
 
-    dtt::setLogCallback(keep, dtt::LogLevel::Debug);
+    ggs::setLogCallback(keep, ggs::LogLevel::Debug);
     REQUIRE(p.transcribe(x, 16000.0).has_value());
     CHECK(has("transcriber"));
     CHECK(has("evidence repairer"));
     CHECK(has("grouper"));
 
     own.clear();
-    dtt::setLogCallback(keep); // Warn
+    ggs::setLogCallback(keep); // Warn
     REQUIRE(p.transcribe(x, 16000.0).has_value());
     CHECK(own.empty());
 
-    dtt::setLogCallback({});
+    ggs::setLogCallback({});
 }
 
 TEST_CASE("a tone sequence comes out as its notes", "[model]")
@@ -518,7 +519,7 @@ TEST_CASE("the first GPU gives the CPU's notes", "[model][gpu]")
         SKIP("DETTATO_TEST_MODEL is not set");
     }
 
-    const auto devs = dtt::availableDevices();
+    const auto devs = ggs::availableDevices();
 
     if (devs.size() < 2) {
         SKIP("no GPU device");
@@ -617,13 +618,13 @@ TEST_CASE("Auto loads on a GPU that runs everything, else on the CPU", "[model]"
                 p->device().backend.c_str(),
                 why.empty() ? "" : "; ",
                 why.c_str());
-    const auto devs = dtt::availableDevices();
+    const auto devs = ggs::availableDevices();
 
     if (p->device().backend == "CPU" && devs.size() > 1) {
         CHECK(!why.empty()); // it says why the GPU was passed over
     }
 
-    for (const dtt::Device& d: devs) {
+    for (const ggs::Device& d: devs) {
         CHECK(d.backend != "MTL"); // reported as "Metal"
     }
 

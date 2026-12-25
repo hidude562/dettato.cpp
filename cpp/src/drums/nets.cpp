@@ -10,7 +10,6 @@
 
 #include "backend.hpp"
 #include "common.hpp"
-#include "ggml_compat.hpp"
 #include "drums/gru_host.hpp"
 #include "graph.hpp"
 #include "model_file.hpp"

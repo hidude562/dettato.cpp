@@ -7,7 +7,6 @@
 
 #include "backend.hpp"
 #include "common.hpp"
-#include "ggml_compat.hpp"
 #include "evidence/features.hpp"
 #include "graph.hpp"
 #include "model_file.hpp"

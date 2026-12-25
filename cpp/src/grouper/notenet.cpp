@@ -9,7 +9,6 @@
 
 #include "backend.hpp"
 #include "common.hpp"
-#include "ggml_compat.hpp"
 #include "graph.hpp"
 #include "grouper/front.hpp"
 #include "model_file.hpp"
@@ -100,13 +99,9 @@ ggml_tensor* NoteNet::lblock(ggml_context* ctx, ggml_tensor* x, const LBlockW& w
     ggml_tensor* y = ggml_cont(ctx, ggml_permute(ctx, x, 2, 0, 1, 3));
     y = ggml_conv_2d_dw_direct(ctx, w.dw_w, y, 1, 1, 0, 3 * dil, 1, dil); // kernel (7, 1), dilation dil, same padding
 
-    // y + PitchMix(y): each channel's P x P banded matrix from its taps (centre 1), one batched matmul
+    // y + PitchMix(y): each channel's P x P banded matrix from its taps (centre 1), one batched matmul that broadcasts
+    // them over the windows
     ggml_tensor* pm = ggml_reshape_3d(ctx, ggml_mul_mat(ctx, mMf.tensor("gr.pmix_S"), w.pmix), P, P, C); // [Pj, Pi, C]
-
-    if (B > 1 && !mBe.matmulBroadcastsDim3()) {
-        pm = ggml_repeat_4d(ctx, pm, P, P, C, B); // [Pj, Pi, C, B] (Backend::matmulBroadcastsDim3)
-    }
-
     y = ggml_mul_mat(ctx, pm, y); // [Pi, T, C, B]
     accF32(y);
     y = ggml_cont(ctx, ggml_permute(ctx, y, 1, 2, 0, 3)); // [C, P, T, B]
@@ -255,7 +250,6 @@ std::unique_ptr<NoteNet::Graph> NoteNet::build(int B, int N, int Tf)
     ggml_tensor* at_on = ggml_get_rows(ctx, ggml_reshape_2d(ctx, y, C, P * Tq * B), G->rowOn); // [C, NB]
     ggml_tensor* yt = ggml_cont(ctx, ggml_permute(ctx, y, 1, 2, 0, 3)); // [Tq, C, P, B]
 
-    // the zero first row is concatenated, not padded: ggml-metal before v1.0.0 cannot pad at the front
     ggml_tensor* cs = ggml_concat(ctx, G->csZero, ggml_cumsum(ctx, yt), 0); // [Tq + 1, C, P, B]
     cs = ggml_cont(ctx, ggml_permute(ctx, cs, 1, 0, 2, 3)); // [C, Tq + 1, P, B]
     ggml_tensor* cs2 = ggml_reshape_2d(ctx, cs, C, (Tq + 1) * P * B);

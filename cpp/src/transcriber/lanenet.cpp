@@ -7,7 +7,6 @@
 
 #include "backend.hpp"
 #include "common.hpp"
-#include "ggml_compat.hpp"
 #include "graph.hpp"
 #include "model_file.hpp"
 
@@ -66,12 +65,8 @@ ggml_tensor* LaneNet::block(ggml_context* ctx, ggml_tensor* x, const Block& w, i
     y = ggml_conv_2d_dw_direct(ctx, w.dw_w, y, 1, 1, 0, (mKt / 2) * dil, 1, dil); // time conv, kernel kt, dilation dil
 
     // y + PitchMix(y): each channel's P x P banded matrix (from its taps, centre 1 for the residual),
-    // one batched matmul
+    // one batched matmul that broadcasts them over the windows
     ggml_tensor* pm = ggml_reshape_3d(ctx, ggml_mul_mat(ctx, mPmixS, w.pmix), P, P, C); // [Pj, Pi, C]
-
-    if (!mPmixBroadcast && B > 1) {
-        pm = ggml_repeat_4d(ctx, pm, P, P, C, B); // [Pj, Pi, C, B]
-    }
 
     y = ggml_mul_mat(ctx, pm, y); // [Pi, T, C, B]
     ggml_set_name(y, "pmix");
@@ -243,7 +238,6 @@ LaneNet::LaneNet(const ModelFile& mf, const Backend& be, int batch, int frames10
     mHeads = static_cast<int>(mf.tensor(p + ".head.b")->ne[0]);
 
     mPmixS = mf.tensor(p + ".pmix_S");
-    mPmixBroadcast = be.matmulBroadcastsDim3();
     mFlashAttn = mode == Attention::Auto ? !be.isCpu() : mode == Attention::Fused;
 
     const int depth = static_cast<int>(mf.u32(p + ".depth"));

@@ -2,25 +2,16 @@
 
 #include <algorithm>
 #include <cctype>
-#include <map>
-#include <mutex>
 #include <thread>
+#include <utility>
 
 #include <ggml-cpu.h>
+#include <ggml_static/backend.hpp>
 
 #include "common.hpp"
-#include "log.hpp"
 
 #if defined(__APPLE__)
 #include <sys/sysctl.h>
-#elif defined(_WIN32)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
 #endif
 
 namespace dtt
@@ -40,128 +31,95 @@ int defaultThreadCount()
     return std::max(1, static_cast<int>(std::thread::hardware_concurrency() / 2));
 }
 
-bool Backend::isGpu(ggml_backend_dev_t dev)
-{
-    const auto t = ggml_backend_dev_type(dev);
-    return t == GGML_BACKEND_DEVICE_TYPE_GPU || t == GGML_BACKEND_DEVICE_TYPE_IGPU;
-}
-
-size_t Backend::deviceCount()
-{
-    static const size_t count = []() -> size_t {
-        installLogHook(); // listing the devices is the library's first ggml call
-
-#if defined(_WIN32) && defined(DETTATO_HAS_VULKAN)
-        if (LoadLibraryW(L"vulkan-1.dll") == nullptr) {
-            return 0; // no Vulkan loader: the first Vulkan call would fault (see the header)
-        }
-
-        // Implicit Vulkan layers, which screen recorders and overlays install system-wide, can crash the driver when
-        // ggml creates its device (found by muscriptor.cpp): keep them out of the instance created here. The loader
-        // reads the variable in vkCreateInstance only; a value that is already set is left alone.
-        const wchar_t* layers = L"VK_LOADER_LAYERS_DISABLE";
-        const bool set =
-            GetEnvironmentVariableW(layers, nullptr, 0) == 0 && SetEnvironmentVariableW(layers, L"~implicit~") != 0;
-#endif
-        size_t n = 0;
-
-        try {
-            n = ggml_backend_dev_count();
-        } catch (...) {
-            n = 0; // a backend that throws while it lists its devices (a broken driver) leaves the CPU
-        }
-#if defined(_WIN32) && defined(DETTATO_HAS_VULKAN)
-        if (set) {
-            SetEnvironmentVariableW(layers, nullptr);
-        }
-#endif
-        return n;
-    }();
-    return count;
-}
-
 namespace
 {
-    /**
-     * A driver that refuses to start a device throws (Vulkan) or gives nothing (Metal). ggml-vulkan keeps the device it
-     * could not start and would use it half-built the next time, so a refusal is remembered and the device not tried
-     * again in this process.
-     */
-    ggml_backend_ptr startGpu(ggml_backend_dev_t dev)
+    /** Runs f, turning what ggml-static throws into a Failure. */
+    template <typename Function>
+    auto withDeviceErrors(const Function& f)
     {
-        static std::mutex mutex;
-        static std::map<ggml_backend_dev_t, std::string> refused;
-        const std::lock_guard<std::mutex> lock(mutex);
-
-        if (!refused.contains(dev)) {
-            std::string reason = "no reason given";
-
-            try {
-                if (ggml_backend_ptr backend {ggml_backend_dev_init(dev, nullptr)}) {
-                    return backend;
-                }
-            } catch (const std::exception& e) {
-                reason = e.what();
+        try {
+            return f();
+        } catch (const ggs::Exception& e) {
+            switch (e.error()) {
+                case ggs::Error::DeviceUnavailable:
+                    throw Failure(Error::DeviceUnavailable, e.what());
+                case ggs::Error::OutOfMemory:
+                    throw Failure(Error::OutOfMemory, e.what());
+                case ggs::Error::UnsupportedCpu:
+                    throw Failure(Error::UnsupportedCpu, e.what());
             }
 
-            refused.emplace(dev, reason);
+            throw;
+        }
+    }
+
+    size_t parseDevice(const std::string& device)
+    {
+        const std::vector<ggs::Device> devices = ggs::availableDevices();
+
+        if (!device.empty()
+            && std::all_of(device.begin(), device.end(), [](unsigned char c) { return std::isdigit(c) != 0; })) {
+            return std::stoul(device);
         }
 
-        throw Failure(Error::DeviceUnavailable,
-                      format("could not start %s: %s", ggml_backend_dev_description(dev), refused.at(dev).c_str()));
+        if (device == "cpu") {
+            return devices.size() - 1;
+        }
+
+        DTT_REQUIRE(Error::DeviceUnavailable,
+                    device == "gpu" || device == "auto",
+                    "unknown device '%s' (cpu, gpu, auto or an index)",
+                    device.c_str());
+        const size_t i = ggs::autoDevice(devices);
+        DTT_REQUIRE(Error::DeviceUnavailable, device == "auto" || devices[i].backend != "CPU", "no GPU device");
+        return i;
     }
 } // namespace
 
-Backend::Backend(const std::string& device, int n_threads)
+Backend::Backend(size_t device, int n_threads)
+    : Backend(nullptr, {}, n_threads)
 {
-    installLogHook(); // for a caller that names the CPU, which does not list the devices
+    // The networks check their own graphs (requireSupported), once the checkpoint is loaded.
+    ggs::InitialisedBackend initialised = withDeviceErrors([&] { return ggs::initBackend(device, {}); });
+    mBackend.reset(initialised.backend);
+    mDevice = std::move(initialised.device);
+    mIsCpu = mDevice.backend == "CPU";
 
-    mThreads = n_threads > 0 ? n_threads : defaultThreadCount();
-    ggml_backend_dev_t dev = nullptr;
-    const bool is_index = !device.empty() && std::all_of(device.begin(), device.end(), [](char c) {
-        return std::isdigit(static_cast<unsigned char>(c));
-    });
-
-    if (is_index) {
-        const size_t i = std::stoul(device);
-        DTT_REQUIRE(Error::DeviceUnavailable, i < deviceCount(), "no device %zu (%zu devices)", i, deviceCount());
-        dev = ggml_backend_dev_get(i);
-    } else if (device == "gpu" || device == "auto") {
-        // Discrete before integrated.
-        for (auto want: {GGML_BACKEND_DEVICE_TYPE_GPU, GGML_BACKEND_DEVICE_TYPE_IGPU}) {
-            for (size_t i = 0; i < deviceCount() && dev == nullptr; i++) {
-                if (ggml_backend_dev_type(ggml_backend_dev_get(i)) == want) {
-                    dev = ggml_backend_dev_get(i);
-                }
-            }
-        }
-
-        DTT_REQUIRE(Error::DeviceUnavailable, dev != nullptr || device == "auto", "no GPU device");
-    } else {
-        DTT_REQUIRE(Error::DeviceUnavailable,
-                    device == "cpu",
-                    "unknown device '%s' (cpu, gpu, auto or an index)",
-                    device.c_str());
+    if (!mIsCpu) {
+        mName = mDevice.name + " (" + mDevice.backend + ")";
+        return;
     }
 
-    if (dev != nullptr && isGpu(dev)) {
-        mBackend = startGpu(dev);
-        mIsCpu = false;
-        mName = std::string(ggml_backend_dev_name(dev)) + " (" + ggml_backend_dev_description(dev) + ")";
-    } else {
-        mBackend.reset(ggml_backend_cpu_init());
-        DTT_REQUIRE(Error::OutOfMemory, mBackend != nullptr, "could not initialise the CPU backend");
-        ggml_backend_cpu_set_n_threads(mBackend.get(), mThreads);
-        ggml_backend_cpu_set_abort_callback(
-            mBackend.get(),
-            [](void* self) {
-                const auto& f = static_cast<Backend*>(self)->mCancel;
-                return f && f();
-            },
-            this);
-        mIsCpu = true;
-        mName = format("CPU (%d threads)", mThreads);
-    }
+    mName = format("CPU (%d threads)", mThreads);
+    ggml_backend_cpu_set_n_threads(mBackend.get(), mThreads);
+    ggml_backend_cpu_set_abort_callback(
+        mBackend.get(),
+        [](void* self) {
+            const auto& f = static_cast<Backend*>(self)->mCancel;
+            return f && f();
+        },
+        this);
+}
+
+Backend::Backend(const std::string& device, int n_threads)
+    : Backend(parseDevice(device), n_threads)
+{
+}
+
+Backend::Backend(ggml_backend_t backend, ggs::Device device, int n_threads)
+    : mBackend(backend)
+    , mDevice(std::move(device))
+    , mIsCpu(false)
+    , mThreads(n_threads > 0 ? n_threads : defaultThreadCount())
+    , mName(mDevice.name + " (" + mDevice.backend + ")")
+{
+}
+
+std::unique_ptr<Backend> Backend::second() const
+{
+    DTT_CHECK(!mIsCpu, "a second backend on the CPU");
+    ggml_backend_t backend = withDeviceErrors([&] { return ggs::initSecondBackend(mBackend.get()); });
+    return std::unique_ptr<Backend>(new Backend(backend, mDevice, mThreads));
 }
 
 void Backend::compute(ggml_cgraph* graph) const
@@ -208,19 +166,6 @@ std::string Backend::firstUnsupportedOp(ggml_cgraph* graph) const
     }
 
     return {};
-}
-
-bool Backend::matmulBroadcastsDim3() const
-{
-    if (mBcast3 < 0) {
-        ggml_init_params p {4 * ggml_tensor_overhead(), nullptr, true};
-        const ggml_context_ptr ctx(ggml_init(p));
-        ggml_tensor* a = ggml_new_tensor_4d(ctx.get(), GGML_TYPE_F32, 8, 8, 2, 1);
-        ggml_tensor* b = ggml_new_tensor_4d(ctx.get(), GGML_TYPE_F32, 8, 16, 2, 4);
-        mBcast3 = ggml_backend_supports_op(mBackend.get(), ggml_mul_mat(ctx.get(), a, b)) ? 1 : 0;
-    }
-
-    return mBcast3 == 1;
 }
 
 } // namespace dtt

@@ -12,6 +12,7 @@ permissions:
 env:
   GGML_NO_BACKTRACE: "1"
 
+# GGS_NATIVE in the x86 jobs that run the model: without it, ggml has only SSE2 kernels there.
 jobs:
   build:
     name: ${{ matrix.name }}
@@ -25,6 +26,7 @@ jobs:
             cc: gcc-14
             cxx: g++-14
             model: true
+            native: true
           - name: linux-clang (CPU)
             os: ubuntu-24.04
             cc: clang-19
@@ -35,16 +37,6 @@ jobs:
             model: true
           - name: windows-msvc (CPU)
             os: windows-2022
-          - name: linux-gcc, muscriptor.cpp's ggml (CPU, with the model tests)
-            os: ubuntu-24.04
-            cc: gcc-14
-            cxx: g++-14
-            model: true
-            ggml_fork: true
-          - name: macos-arm64, muscriptor.cpp's ggml (Metal, with the model tests)
-            os: macos-15
-            model: true
-            ggml_fork: true
     steps:
       - uses: actions/checkout@v4
 
@@ -52,19 +44,11 @@ jobs:
         if: matrix.apt
         run: sudo apt-get update && sudo apt-get install -y ${{ matrix.apt }}
 
-      - name: Fetch muscriptor.cpp's ggml (the DamRsn/ggml v0.23 fork it pins)
-        if: matrix.ggml_fork
-        shell: bash
-        run: |
-          git clone -q https://github.com/DamRsn/ggml.git ggml-fork
-          git -C ggml-fork checkout -q b01bbb837ebb3a211e133566324fa7631ee723de
-          echo "GGML_ARGS=-DFETCHCONTENT_SOURCE_DIR_GGML=$PWD/ggml-fork" >> "$GITHUB_ENV"
-
       - name: Configure
         shell: bash
         run: |
           if [ -n "${{ matrix.cc }}" ]; then export CC=${{ matrix.cc }} CXX=${{ matrix.cxx }}; fi
-          cmake -S cpp -B build -DCMAKE_BUILD_TYPE=Release -DDETTATO_VULKAN=OFF $GGML_ARGS
+          cmake -S cpp -B build -DCMAKE_BUILD_TYPE=Release -DGGS_VULKAN=OFF -DGGS_NATIVE=${{ matrix.native && 'ON' || 'OFF' }}
 
       - name: Build
         run: cmake --build build --config Release --parallel 4
@@ -94,28 +78,14 @@ jobs:
         run: ./build/tests/dettato_tests "[model]" --durations yes
 
   vulkan:
-    name: ${{ matrix.name }}
+    name: linux-vulkan (build only)
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: linux-vulkan (build only)
-          - name: linux-vulkan, muscriptor.cpp's ggml (build only)
-            ggml_fork: true
     steps:
       - uses: actions/checkout@v4
       - name: Install the Vulkan headers, SPIR-V headers and glslc
         run: sudo apt-get update && sudo apt-get install -y libvulkan-dev spirv-headers glslc
-      - name: Fetch muscriptor.cpp's ggml (the DamRsn/ggml v0.23 fork it pins)
-        if: matrix.ggml_fork
-        shell: bash
-        run: |
-          git clone -q https://github.com/DamRsn/ggml.git ggml-fork
-          git -C ggml-fork checkout -q b01bbb837ebb3a211e133566324fa7631ee723de
-          echo "GGML_ARGS=-DFETCHCONTENT_SOURCE_DIR_GGML=$PWD/ggml-fork" >> "$GITHUB_ENV"
       - name: Configure
-        run: cmake -S cpp -B build -DCMAKE_BUILD_TYPE=Release -DDETTATO_VULKAN=ON $GGML_ARGS
+        run: cmake -S cpp -B build -DCMAKE_BUILD_TYPE=Release -DGGS_VULKAN=ON
       - name: Build
         run: cmake --build build --parallel 4
       - name: Tests without weights
@@ -154,7 +124,7 @@ jobs:
         run: |
           call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
           set VULKAN_SDK=C:\VulkanSDK\%VULKAN_SDK_VERSION%
-          cmake -S cpp -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDETTATO_VULKAN=ON || exit /b 1
+          cmake -S cpp -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGS_VULKAN=ON -DGGS_NATIVE=ON || exit /b 1
           cmake --build build --parallel 4 || exit /b 1
 
       - name: Is there a Vulkan loader on this machine?
@@ -191,7 +161,7 @@ jobs:
         shell: cmd
         run: |
           call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
-          cmake -S cpp -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDETTATO_VULKAN=OFF -DCMAKE_C_COMPILER="C:/Program Files/LLVM/bin/clang-cl.exe" -DCMAKE_CXX_COMPILER="C:/Program Files/LLVM/bin/clang-cl.exe" -DCMAKE_LINKER="C:/Program Files/LLVM/bin/lld-link.exe" || exit /b 1
+          cmake -S cpp -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGS_VULKAN=OFF -DGGS_NATIVE=ON -DCMAKE_C_COMPILER="C:/Program Files/LLVM/bin/clang-cl.exe" -DCMAKE_CXX_COMPILER="C:/Program Files/LLVM/bin/clang-cl.exe" -DCMAKE_LINKER="C:/Program Files/LLVM/bin/lld-link.exe" || exit /b 1
           cmake --build build --parallel 4 || exit /b 1
 
       - name: Tests without weights

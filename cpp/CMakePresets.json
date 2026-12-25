@@ -16,8 +16,8 @@
       "inherits": "release",
       "binaryDir": "${sourceDir}/../build-cpu",
       "cacheVariables": {
-        "DETTATO_VULKAN": "OFF",
-        "DETTATO_METAL": "OFF"
+        "GGS_VULKAN": "OFF",
+        "GGS_METAL": "OFF"
       }
     },
     {

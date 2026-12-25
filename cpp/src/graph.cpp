@@ -4,10 +4,14 @@
 
 #include "backend.hpp"
 #include "common.hpp"
-#include "ggml_compat.hpp"
 
 namespace dtt
 {
+
+void accF32(ggml_tensor* t)
+{
+    DTT_CHECK(ggml_prec_set_acc(t, GGML_PREC_F32), "%s takes no accumulation precision", ggml_op_desc(t));
+}
 
 StaticGraph::StaticGraph(const Backend& be, int max_nodes, ggml_gallocr_ptr* shared)
     : mBe(be)

@@ -1,7 +1,7 @@
 # API
 
-Everything is in `cpp/include/dettato/dettato.hpp` (it includes `dettato/error.hpp`, the error codes, and
-`dettato/log.hpp`, the log callback), namespace `dtt`.
+Everything is in `cpp/include/dettato/dettato.hpp`, namespace `dtt`. It includes `dettato/error.hpp`, the error codes, and
+ggml-static's `ggml_static/device.hpp` and `ggml_static/log.hpp`, the devices and the log callback, namespace `ggs`.
 The shape follows muscriptor.cpp's `msl::Transcriber`: a static `load()` returning `std::expected`, a blocking
 `transcribe()`, options structs with `should_cancel` and `on_progress` callbacks, a device list, and a log callback.
 
@@ -29,10 +29,10 @@ for (const dtt::Note& n : r->notes) {
 
 ## Devices
 
-`availableDevices()` lists the GPUs ggml finds (Metal, or Vulkan devices in the loader's order), then the CPU, always
+`ggs::availableDevices()`, from ggml-static, lists the GPUs ggml finds (Metal, or Vulkan devices in the loader's order), then the CPU, always
 last. Each `Device` has a `name`, a `backend` (`"Metal"`, `"Vulkan"` or `"CPU"`), `integrated` and `memory_total`
 (bytes, 0 when unknown). The list is built once per process; the first call can take a second (the Vulkan loader). On
-Windows, a build with the Vulkan backend on a machine without a Vulkan loader (`vulkan-1.dll`) lists the CPU alone.
+Windows and Linux, a build with the Vulkan backend on a machine without a Vulkan loader lists the CPU alone.
 
 `LoadOptions::device` is an index into that list. Left empty, `load()` picks the first discrete GPU, else the first
 integrated one, else the CPU; when that GPU cannot run one of the networks, cannot start or has no room for the weights,
@@ -57,8 +57,9 @@ Errors:
 | `UnsupportedCheckpointVersion` | a dettato GGUF of another format version (this library reads version 1) |
 | `DeviceUnavailable` | the device index is out of range, the backend cannot start, or it cannot run one of the networks' operations |
 | `OutOfMemory` | no room for the weights or a network's compute buffer, on the device or the host |
+| `UnsupportedCpu` | the CPU has the instruction set of none of the CPU variants of the build (`GGS_CPU_VARIANTS`), or not of the one `GGS_CPU_VARIANT` names |
 | `Cancelled` | `should_cancel` returned true |
-| `Internal` | anything else |
+| `Internal` | anything else. Auto does not retry it on the CPU |
 
 `load()` and `transcribe()` do not throw: whatever is thrown inside them comes back as one of these, also by a worker
 thread or by a callback (`should_cancel` aside, which must not throw: ggml calls it from inside a graph on the CPU).
@@ -144,7 +145,7 @@ for the drums on a long song), so the pipeline frees each one after its stage.
 
 ## Logging
 
-The library writes nothing to stdout or stderr. `setLogCallback(callback, max_level)` installs a sink for its messages,
+The library writes nothing to stdout or stderr. `ggs::setLogCallback(callback, max_level)`, from ggml-static, installs a sink for its messages,
 each one line prefixed `dettato: `:
 
 | `LogLevel` | what |
@@ -153,18 +154,15 @@ each one line prefixed `dettato: `:
 | `Warn` | why Auto passed over the GPU and loaded on the CPU; a note repaired without its hidden states (a bug) |
 | `Debug` | the wall time of every stage of a `transcribe()`, and what the grouper's store kept |
 
-It works like `msl::setLogCallback`: process-global, the last call wins, `max_level` (default `Warn`) drops anything
+It is process-global, the last call wins, `max_level` (default `Warn`) drops anything
 less severe, and an empty callback restores silence. Call it before loading a model. The callback must be safe to call
 from several threads at once: on a GPU the drum stage runs on a thread of its own, alongside the other stages.
 
-ggml's own messages come through the same sink, without the prefix. Before its first ggml call the library points
-ggml's log hook at the sink, in place of ggml's own handler, which writes every message to stderr; so without a
-callback ggml is silent too. (ggml's Vulkan backend writes some errors and warnings straight to `std::cerr`, bypassing
-the hook.) ggml has one log hook per process, and the library that took it last receives ggml's messages for every
-library in the process: a host that also links muscriptor.cpp, which takes the hook the same way, should give both
-libraries the same sink.
+ggml's own messages come through the same sink, without the prefix, and so do those of any other library built on
+ggml-static. Without a callback ggml is silent too. (ggml's Vulkan backend writes some errors and warnings straight to
+`std::cerr`, bypassing the hook.)
 
 `dettato_cli --verbose` prints the log at `Debug`.
 
-The library reads no environment variables. ggml reads its own: `GGML_NO_BACKTRACE=1` makes a failed ggml assertion
+The library reads no environment variables. ggml-static reads `GGS_CPU_VARIANT`, for testing. ggml reads its own: `GGML_NO_BACKTRACE=1` makes a failed ggml assertion
 print its message instead of trying to attach a debugger.

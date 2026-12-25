@@ -1,9 +1,12 @@
 #pragma once
 
+#include <cstddef>
 #include <functional>
+#include <memory>
 #include <string>
 
 #include <ggml-cpp.h>
+#include <ggml_static/device.hpp>
 
 #include "common.hpp"
 
@@ -22,11 +25,20 @@ class Backend
 {
 public:
     /**
-     * @param device "cpu", "gpu" (first GPU, else an error), "auto" (first GPU, else the CPU) or a device index into
-     *        ggml's device list.
+     * @param device An index into ggs::availableDevices().
      * @param n_threads CPU threads; 0 picks defaultThreadCount().
      */
+    Backend(size_t device, int n_threads);
+
+    /**
+     * As a command line names it: "cpu", "gpu" (Auto's GPU, else an error), "auto" (that GPU, else the CPU), an
+     * index.
+     */
     Backend(const std::string& device, int n_threads);
+
+    /** @return Another backend on the same GPU: a ggml backend runs one graph at a time. */
+    std::unique_ptr<Backend> second() const;
+
     Backend(const Backend&) = delete;
     Backend& operator=(const Backend&) = delete;
 
@@ -37,6 +49,7 @@ public:
     int threads() const { return mThreads; }
 
     const std::string& name() const { return mName; }
+    const ggs::Device& device() const { return mDevice; }
 
     /** Compute a graph; throws on failure, and Error::Cancelled when the check of setCancel() stopped it. */
     void compute(struct ggml_cgraph* graph) const;
@@ -56,26 +69,11 @@ public:
     /** Throws Error::DeviceUnavailable when the backend cannot run an op of the graph. what names the network. */
     void requireSupported(struct ggml_cgraph* graph, const char* what) const;
 
-    /**
-     * Whether a matmul may broadcast its first operand over dim 3 (a [K, M, C, 1] x b [K, N, C, B]). ggml-vulkan before
-     * v1.0.0 cannot (the v0.23 fork muscriptor.cpp pins); the PitchMix blocks then repeat their matrices per window.
-     */
-    bool matmulBroadcastsDim3() const;
-
-    /**
-     * The number of devices in ggml's registry (every backend ggml was built with); index them with
-     * ggml_backend_dev_get. 0 where the registry must not be touched: creating it calls into every backend, and on a
-     * Windows machine without a Vulkan loader a ggml with the Vulkan backend then faults, because hosts delay-load
-     * vulkan-1.dll so that they still start there (muscriptor.cpp does; so does this project's own ggml). The CPU is
-     * not in question: it is never taken from the registry.
-     */
-    static size_t deviceCount();
-
-    static bool isGpu(ggml_backend_dev_t dev);
-
 private:
+    Backend(ggml_backend_t backend, ggs::Device device, int n_threads);
+
     ggml_backend_ptr mBackend;
-    mutable int mBcast3 = -1; // matmulBroadcastsDim3(), probed once
+    ggs::Device mDevice;
     std::function<bool()> mCancel;
     bool mIsCpu = true;
     int mThreads = 1;

@@ -51,7 +51,8 @@ same time as the grouper. On the CPU the same song takes about 2.5 minutes with 
 ## Build
 
 You need CMake 3.24 and a C++23 compiler (GCC 13, Clang 19 or Visual Studio 2022). For the GPU you need the Vulkan SDK, or
-Xcode for Metal. Without them it builds for the CPU.
+Xcode with its Metal toolchain on an Apple Silicon Mac. Without the Vulkan SDK it builds for the CPU. [docs/BUILDING.md](docs/BUILDING.md)
+says how to build on a Mac without the toolchain.
 
 ```bash
 cd cpp
@@ -59,7 +60,7 @@ cmake --preset release
 cmake --build --preset release --parallel 4
 ```
 
-It fetches ggml v1.0.0 when it configures. [docs/BUILDING.md](docs/BUILDING.md) has the presets and options.
+It fetches [ggml-static](https://github.com/DamRsn/ggml-static), which brings ggml, when it configures. [docs/BUILDING.md](docs/BUILDING.md) has the presets and options.
 
 ## Weights
 
@@ -117,11 +118,13 @@ it is several times faster, and the output has the drum track alone.
 ```cmake
 add_subdirectory(third_party/dettato.cpp/cpp)
 target_link_libraries(my_app PRIVATE dettato_ggml)
+ggs_add_metal_library(my_app)
 ```
 
-If the host already builds ggml (NeuralNote builds it for muscriptor.cpp), add ggml first. Then dettato.cpp links to that ggml
-instead of fetching a second copy, since a binary can only have one ggml. It works with ggml v1.0.0 and with the older ggml
-that muscriptor.cpp uses, so NeuralNote can build both on one ggml.
+`ggs_add_metal_library` ships the Metal shaders with your app. Without it, a Mac app runs on the CPU.
+
+A binary can only have one ggml. To use dettato.cpp with another library built on [ggml-static](https://github.com/DamRsn/ggml-static), such as
+muscriptor.cpp, add ggml-static before both and they share it.
 
 ## Docs
 

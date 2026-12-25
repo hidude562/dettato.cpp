@@ -1,6 +1,6 @@
 # Implementation notes
 
-How the networks are mapped onto ggml v1.0.0, for anyone changing a graph. The code is in `cpp/src/<stage>/`; shared
+How the networks are mapped onto ggml, for anyone changing a graph. The code is in `cpp/src/<stage>/`; shared
 pieces are `backend.hpp` (device and thread setup), `model_file.hpp` (the GGUF), `graph.hpp` (`StaticGraph`, `linear`,
 `readTensor`), `common.hpp` (`Failure`, the checks that throw it), `numeric.hpp` (sigmoid, rounding) and `dsp/` (STFT,
 resampler).
@@ -92,18 +92,6 @@ follows the Python package's maths, not its arithmetic: the results agree with t
 - Nothing is written for one instruction set. The loops that take time (the drum GRUs, the taps) are written so that a
   compiler can vectorise them.
 
-## ggml versions
-
-The library builds on ggml v1.0.0 and on the v0.23 fork muscriptor.cpp pins (DamRsn/ggml `b01bbb8`), so a host can link
-both libraries on one ggml. Two differences matter:
-
-- v1.0.0 sets a result's accumulation precision with `ggml_prec_set_acc`; before it, one function per op did.
-  `accF32()` (`ggml_compat.hpp`) calls whichever the build's ggml has, picked at compile time.
-- ggml-vulkan before v1.0.0 cannot broadcast a matmul's first operand over dim 3. The two PitchMix blocks (the
-  transcriber's and the grouper's lane network) multiply each channel's lane matrix with a batch of windows in dim 3,
-  so where `Backend::matmulBroadcastsDim3()` says no, they repeat the matrices per window first (`ggml_repeat_4d`):
-  the same result, a little more memory traffic. No other graph broadcasts over dim 3.
-
 ## Lessons
 
 - The library's internals throw `Failure`, which carries the `Error` the caller gets: `DTT_CHECK` for what only a bug
@@ -132,7 +120,5 @@ both libraries on one ggml. Two differences matter:
   (0.8 -> 2.0 GB over 16 calls); `transcribe()` ends with `malloc_trim`.
 - On the CPU, `ggml_backend_cpu_set_abort_callback` lets `should_cancel` stop a graph at its next node instead of
   after it (a transcriber window takes seconds there).
-- ggml's device registry creates every backend it was built with. On Windows, hosts delay-load `vulkan-1.dll` so that
-  they start on machines without Vulkan, and the first Vulkan call then faults when the loader is missing:
-  `Backend::deviceCount()` looks for the loader before it touches the registry (the CPU backend is never taken from
-  it), and keeps implicit Vulkan layers out of the instance ggml creates, as muscriptor.cpp does.
+- ggml's global device registry crashes the process on Windows and Linux when a build with the Vulkan backend finds no
+  Vulkan loader. Devices and backends come from ggml-static, which never touches it.

@@ -28,17 +28,6 @@ namespace dtt
 
 namespace
 {
-    /** "Metal", "Vulkan", ... (ggml names its Metal backend "MTL"). */
-    std::string backendName(ggml_backend_reg_t reg)
-    {
-        if (reg == nullptr) {
-            return "GPU";
-        }
-
-        const std::string n = ggml_backend_reg_name(reg);
-        return n == "MTL" ? "Metal" : n;
-    }
-
     /**
      * Hands freed heap memory back to the system. glibc keeps what short-lived worker threads freed in per-thread
      * arenas, so without this the process grows with every call (measured: 0.8 -> 2.0 GB over 16 calls; flat with it).
@@ -61,66 +50,6 @@ namespace
     // typical share of the run time, for the overall progress
     constexpr float W_TRANSCRIBE = 0.74f, W_REPAIR = 0.02f, W_GROUP = 0.22f, W_DRUMS = 0.02f;
 } // namespace
-
-namespace
-{
-    Device describeGpu(ggml_backend_dev_t dev)
-    {
-        size_t free = 0, total = 0;
-        ggml_backend_dev_memory(dev, &free, &total);
-        return {ggml_backend_dev_description(dev),
-                backendName(ggml_backend_dev_backend_reg(dev)),
-                ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_IGPU,
-                total};
-    }
-
-    struct Gpu {
-        size_t index; // in ggml's device list
-        Device device;
-    };
-
-    /** The GPUs, asked for once. A device whose driver throws at the questions is left out. */
-    const std::vector<Gpu>& gpus()
-    {
-        static const std::vector<Gpu> list = [] {
-            std::vector<Gpu> found;
-
-            for (size_t i = 0; i < Backend::deviceCount(); i++) {
-                ggml_backend_dev_t dev = ggml_backend_dev_get(i);
-
-                if (!Backend::isGpu(dev)) {
-                    continue;
-                }
-
-                try {
-                    found.push_back({i, describeGpu(dev)});
-                } catch (const std::exception& e) {
-                    logMessage(LogLevel::Warn, format("GPU %zu is left out of the device list: %s", i, e.what()));
-                }
-            }
-
-            return found;
-        }();
-        return list;
-    }
-
-    Device cpuDevice()
-    {
-        return {"CPU", "CPU", false, 0};
-    }
-} // namespace
-
-std::vector<Device> availableDevices()
-{
-    std::vector<Device> devices;
-
-    for (const Gpu& gpu: gpus()) {
-        devices.push_back(gpu.device);
-    }
-
-    devices.push_back(cpuDevice());
-    return devices;
-}
 
 namespace
 {
@@ -173,19 +102,18 @@ namespace
     }
 
     /**
-     * Whether the CPU may load what a GPU could not: yes, unless the file is at fault or the caller cancelled. A driver
-     * reports some of its failures by throwing exceptions of its own, which come out as Internal.
+     * Whether the CPU may load what a GPU could not: when the GPU did not start, lacks an op or has no room. Any other
+     * failure is reported.
      */
     bool mayLoadOnCpu(Error gpu_error)
     {
-        return gpu_error == Error::DeviceUnavailable || gpu_error == Error::OutOfMemory || gpu_error == Error::Internal;
+        return gpu_error == Error::DeviceUnavailable || gpu_error == Error::OutOfMemory;
     }
 } // namespace
 
 /** Its members throw; load() and transcribe() turn what they throw into an Error. */
 struct Pipeline::Impl {
-    /** @param device As Backend takes it. */
-    Impl(const std::string& path, const std::string& device, const LoadOptions& options);
+    Impl(const std::string& path, size_t device, const LoadOptions& options);
 
     Transcription transcribe(std::span<const float> mono, double sample_rate, const TranscribeOptions& o);
 
@@ -198,7 +126,6 @@ struct Pipeline::Impl {
     std::unique_ptr<EvidenceRepairer> rep;
     std::unique_ptr<Grouper> gr;
     std::unique_ptr<DrumTranscriber> dr;
-    Device device;
     std::string error;
 
     /**
@@ -227,9 +154,9 @@ Pipeline::Pipeline(Pipeline&&) noexcept = default;
 Pipeline& Pipeline::operator=(Pipeline&&) noexcept = default;
 Pipeline::~Pipeline() = default;
 
-const Device& Pipeline::device() const
+const ggs::Device& Pipeline::device() const
 {
-    return mImpl->device;
+    return mImpl->be->device();
 }
 
 const std::string& Pipeline::lastErrorMessage() const
@@ -237,7 +164,7 @@ const std::string& Pipeline::lastErrorMessage() const
     return mImpl->error;
 }
 
-Pipeline::Impl::Impl(const std::string& path, const std::string& device, const LoadOptions& options)
+Pipeline::Impl::Impl(const std::string& path, size_t device, const LoadOptions& options)
 {
     be = std::make_unique<Backend>(device, options.n_threads);
 
@@ -256,11 +183,10 @@ Pipeline::Impl::Impl(const std::string& path, const std::string& device, const L
     // the same device; the weights live in device buffers both can read. On the CPU they stay in sequence: ggml's CPU
     // threads slow down sharply when two thread pools share the cores.
     if (!be->isCpu()) {
-        be_drums = std::make_unique<Backend>(device, options.n_threads);
+        be_drums = be->second();
     }
 
     dr = std::make_unique<DrumTranscriber>(*mf, be_drums ? *be_drums : *be);
-    this->device = be->isCpu() ? cpuDevice() : describeGpu(ggml_backend_get_device(be->get()));
 
     if (options.on_progress) {
         options.on_progress(1.0f);
@@ -278,17 +204,9 @@ std::expected<Pipeline, Error> Pipeline::load(const std::filesystem::path& path,
         std::error_code ec;
         DTT_REQUIRE(Error::FileNotFound, std::filesystem::is_regular_file(path, ec), "%s", file.c_str());
 
-        std::string device = gpus().empty() ? "cpu" : "gpu";
-
-        if (options.device) {
-            const size_t i = *options.device;
-            DTT_REQUIRE(Error::DeviceUnavailable,
-                        i <= gpus().size(),
-                        "device %zu does not exist (%zu devices)",
-                        i,
-                        gpus().size() + 1);
-            device = i < gpus().size() ? std::to_string(gpus()[i].index) : "cpu";
-        }
+        const std::vector<ggs::Device> devices = ggs::availableDevices();
+        const size_t cpu = devices.size() - 1;
+        const size_t device = options.device.value_or(ggs::autoDevice(devices));
 
         std::unique_ptr<Impl> impl;
 
@@ -297,7 +215,7 @@ std::expected<Pipeline, Error> Pipeline::load(const std::filesystem::path& path,
         } catch (...) {
             const CaughtError gpu = caughtError();
 
-            if (options.device || device == "cpu" || !mayLoadOnCpu(gpu.error)) {
+            if (options.device || device == cpu || !mayLoadOnCpu(gpu.error)) {
                 throw;
             }
 
@@ -306,7 +224,7 @@ std::expected<Pipeline, Error> Pipeline::load(const std::filesystem::path& path,
         }
 
         if (!impl) {
-            impl = std::make_unique<Impl>(file, "cpu", options);
+            impl = std::make_unique<Impl>(file, cpu, options);
         }
 
         loaded = Pipeline(std::move(impl));

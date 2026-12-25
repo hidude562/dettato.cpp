@@ -10,6 +10,9 @@ namespace dtt
 
 class Backend;
 
+/** Accumulate this matmul or flash-attention result in float32. */
+void accF32(ggml_tensor* t);
+
 /**
  * A ggml graph built once and computed many times: one context for the node metadata, one compute buffer from the
  * graph allocator. Typical use:
